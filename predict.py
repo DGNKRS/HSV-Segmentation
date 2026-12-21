@@ -1,109 +1,103 @@
-import os
+"""Пакетное определение зрелости: снимок или целая папка.
+
+Запуск:
+    python predict.py photo.jpg
+    python predict.py folder/ --out results/batch
+    python predict.py folder/ --species banana    вид задан вручную
+    python predict.py                  окно выбора файла
+
+Для папки сохраняются таблица predictions.csv и размеченные снимки.
+"""
+import argparse
+import csv
+from pathlib import Path
+
 import cv2
-import numpy as np
-import pickle
-import matplotlib.pyplot as plt
-import tkinter as tk
-from tkinter import filedialog
 
-def process_and_visualize(image_path):
-    # 1. Загрузка модели
-    if not os.path.exists("ripeness_model.pkl"):
-        print("Сначала запустите train.py для обучения модели!")
-        return
-        
-    with open("ripeness_model.pkl", "rb") as f:
-        model = pickle.load(f)
+from ripeness.config import CLASS_NAMES_RU, IMAGE_EXTENSIONS, MODELS_DIR, RESULTS_DIR, SPECIES, SPECIES_NAMES_RU
+from ripeness.io_utils import read_image, write_image
+from ripeness.pipeline import FruitPredictor, predict_image
+from ripeness.video import CLASS_COLORS, put_label
 
-    # 2. Чтение изображения
-    image = cv2.imread(image_path)
-    if image is None:
-        print("Не удалось прочитать файл изображения.")
-        return
-        
-    image_resized = cv2.resize(image, (250, 250))
-    image_rgb = cv2.cvtColor(image_resized, cv2.COLOR_BGR2RGB)
-    
-    # --- ЭТАПЫ ОБРАБОТКИ (Computer Vision Pipeline) ---
-    # Шаг 1: Фильтрация (Gaussian Blur)
-    blurred = cv2.GaussianBlur(image_resized, (5, 5), 0)
-    
-    # Шаг 2: Сегментация (HSV + Thresholding)
-    hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
-    _, thresh = cv2.threshold(hsv[:, :, 2], 40, 255, cv2.THRESH_BINARY)
-    kernel = np.ones((5, 5), np.uint8)
-    mask = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel)
-    
-    # Шаг 3: Поиск контуров
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    
-    contour_image = image_rgb.copy()
-    if contours:
-        largest_contour = max(contours, key=cv2.contourArea)
-        # Рисуем контур зеленой линией толщиной 2 пикселя
-        cv2.drawContours(contour_image, [largest_contour], -1, (0, 255, 0), 2)
-        
-        contour_area = cv2.contourArea(largest_contour)
-        contour_perimeter = cv2.arcLength(largest_contour, True)
-    else:
-        contour_area, contour_perimeter = 0, 0
 
-    # Извлечение признаков для модели
-    fruit_only = cv2.bitwise_and(hsv, hsv, mask=mask)
-    hist_h = cv2.calcHist([fruit_only], [0], mask, [16], [0, 180]).flatten()
-    hist_s = cv2.calcHist([fruit_only], [1], mask, [16], [0, 256]).flatten()
-    hist_v = cv2.calcHist([fruit_only], [2], mask, [16], [0, 256]).flatten()
-    cv2.normalize(hist_h, hist_h); cv2.normalize(hist_s, hist_s); cv2.normalize(hist_v, hist_v)
-    mean_color = cv2.mean(hsv, mask=mask)[:3]
-    
-    features = np.concatenate([hist_h, hist_s, hist_v, mean_color, [contour_area, contour_perimeter]])
-    
-    # Предсказание модели
-    prediction = model.predict([features])[0]
-    probs = model.predict_proba([features])[0]
-    confidence = max(probs) * 100
-    
-    parts = prediction.split(" ")
-    ripeness = "Спелый (" + parts[0] + ")" if parts[0] == "ripe" else "Незрелый (" + parts[0] + ")"
-    fruit_name = " ".join(parts[1:]).capitalize()
+def annotate(prediction):
+    canvas = prediction.image.copy()
+    contours, _ = cv2.findContours(prediction.mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    color = CLASS_COLORS.get(prediction.label, (200, 200, 200))
+    cv2.drawContours(canvas, contours, -1, color, 2, cv2.LINE_AA)
+    text = (f"{SPECIES_NAMES_RU.get(prediction.species, prediction.species)}: "
+            f"{CLASS_NAMES_RU.get(prediction.label, prediction.label).lower()} {prediction.confidence * 100:.0f}%")
+    put_label(canvas, text, (4, 4), color, size=14)
+    return canvas
 
-    print(f"\n[РЕЗУЛЬТАТ] Фрукт: {fruit_name} | Статус: {ripeness} | Уверенность: {confidence:.1f}%")
 
-    # ВИЗУАЛИЗАЦИЯ ПРОМЕЖУТОЧНЫХ ЭТАПОВ (Сравнение До / После / Маска / Контуры)
-    plt.figure(figsize=(12, 6))
-    
-    plt.subplot(2, 2, 1)
-    plt.imshow(image_rgb)
-    plt.title("1. Оригинал (Resize)")
-    plt.axis("off")
-    
-    plt.subplot(2, 2, 2)
-    plt.imshow(cv2.cvtColor(blurred, cv2.COLOR_BGR2RGB))
-    plt.title("2. Фильтрация (Gaussian Blur)")
-    plt.axis("off")
-    
-    plt.subplot(2, 2, 3)
-    plt.imshow(mask, cmap="gray")
-    plt.title("3. Сегментация (HSV Маска)")
-    plt.axis("off")
-    
-    plt.subplot(2, 2, 4)
-    plt.imshow(contour_image)
-    plt.title(f"4. Контуры и Анализ\n{fruit_name} - {ripeness} ({confidence:.1f}%)")
-    plt.axis("off")
-    
-    plt.tight_layout()
-    plt.show()
+def select_file():
+    import tkinter as tk
+    from tkinter import filedialog
 
-def select_and_predict():
     root = tk.Tk()
     root.withdraw()
-    root.attributes('-topmost', True)
-    file_path = filedialog.askopenfilename(title="Выберите изображение фрукта", filetypes=[("Images", "*.jpg *.jpeg *.png *.webp")])
+    root.attributes("-topmost", True)
+    path = filedialog.askopenfilename(title="Выберите снимок плода",
+                                      filetypes=[("Images", "*.jpg *.jpeg *.png *.webp")])
     root.destroy()
-    
-    if file_path:
-        process_and_visualize(file_path)
+    return Path(path) if path else None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("path", type=Path, nargs="?", default=None)
+    parser.add_argument("--models", type=Path, default=MODELS_DIR)
+    parser.add_argument("--species", choices=SPECIES, default=None, help="вид плода; без него вид распознаётся")
+    parser.add_argument("--out", type=Path, default=RESULTS_DIR / "batch")
+    args = parser.parse_args()
+
+    predictor = FruitPredictor.load(args.models)
+    if predictor is None:
+        raise SystemExit(f"В папке {args.models} нет моделей. Сначала запустите: python train.py")
+    if args.species and args.species not in predictor.species:
+        raise SystemExit(f"Для вида {args.species} нет модели. Доступны: {', '.join(predictor.species)}")
+    target = args.path or select_file()
+    if target is None:
+        return
+    if not target.exists():
+        raise SystemExit(f"Путь не найден: {target}")
+
+    files = sorted(p for p in target.iterdir() if p.suffix.lower() in IMAGE_EXTENSIONS) if target.is_dir() else [target]
+    rows = []
+    for path in files:
+        image = read_image(path)
+        if image is None:
+            print(f"{path.name}: файл не читается, пропущен")
+            continue
+        prediction = predict_image(image, predictor, args.species)
+        if not prediction.found:
+            print(f"{path.name}: плод не найден")
+            rows.append({"file": path.name, "species": "", "species_confidence": "", "label": "not_found", "confidence": "",
+                         **{f"p_{name}": "" for name in ("unripe", "turning", "ripe")}, "thresholds": ""})
+            continue
+        print(f"{path.name}: {SPECIES_NAMES_RU.get(prediction.species, prediction.species)}, "
+              f"{CLASS_NAMES_RU.get(prediction.label, prediction.label).lower()} ({prediction.confidence * 100:.0f}%)")
+        rows.append({
+            "file": path.name,
+            "species": prediction.species,
+            "species_confidence": round(prediction.species_confidence, 3),
+            "label": prediction.label,
+            "confidence": round(prediction.confidence, 3),
+            **{f"p_{name}": round(prediction.probabilities[name], 3) if name in prediction.probabilities else ""
+               for name in ("unripe", "turning", "ripe")},
+            "thresholds": prediction.threshold_label,
+        })
+        write_image(args.out / f"{path.stem}_result.jpg", annotate(prediction))
+
+    if rows:
+        args.out.mkdir(parents=True, exist_ok=True)
+        with open(args.out / "predictions.csv", "w", newline="", encoding="utf-8-sig") as f:
+            writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+            writer.writeheader()
+            writer.writerows(rows)
+        print(f"Результаты: {args.out}")
+
 
 if __name__ == "__main__":
-    select_and_predict()
+    main()

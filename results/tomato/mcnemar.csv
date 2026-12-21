@@ -1,0 +1,5 @@
+﻿comparison,only_first_correct,only_second_correct,p_value
+Пороги и SVM (цвет),37,99,0.0
+Пороги и SVM (все признаки),37,97,0.0
+SVM: цвет и все признаки,16,14,0.8555
+kNN: цвет и все признаки,26,22,0.6655

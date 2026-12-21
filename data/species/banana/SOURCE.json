@@ -1,0 +1,11 @@
+{
+  "name": "Ripe & Unripe Fruits (набор первой версии проекта)",
+  "license": "не указана",
+  "url": "",
+  "stages": "unripe, ripe (только две стадии)",
+  "fallback": true,
+  "taken_per_stage": {
+    "unripe": 300,
+    "ripe": 300
+  }
+}

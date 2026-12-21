@@ -1,0 +1,20 @@
+{
+  "species": "mango",
+  "dataset": "mango",
+  "dataset_path": "data\\species\\mango",
+  "total_files": 600,
+  "unique_files": 479,
+  "groups": 331,
+  "class_counts": {
+    "ripe": 224,
+    "unripe": 255
+  },
+  "classes": [
+    "unripe",
+    "ripe"
+  ],
+  "exact_duplicates": 92,
+  "near_duplicate_merges": 7,
+  "folds": 5,
+  "best_method": "svm:color+shape"
+}

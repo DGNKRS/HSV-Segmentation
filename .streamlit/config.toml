@@ -1,0 +1,10 @@
+[server]
+# Приложение управляет камерой и файлами, поэтому доступно только с этого компьютера.
+address = "localhost"
+headless = false
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+primaryColor = "#2a78d6"

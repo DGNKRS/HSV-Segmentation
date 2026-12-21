@@ -1,0 +1,3 @@
+﻿comparison,only_first_correct,only_second_correct,p_value
+SVM: цвет и все признаки,75,292,0.0
+kNN: цвет и все признаки,95,271,0.0

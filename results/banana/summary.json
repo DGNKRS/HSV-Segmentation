@@ -1,0 +1,20 @@
+{
+  "species": "banana",
+  "dataset": "banana",
+  "dataset_path": "data\\species\\banana",
+  "total_files": 600,
+  "unique_files": 522,
+  "groups": 339,
+  "class_counts": {
+    "ripe": 258,
+    "unripe": 264
+  },
+  "classes": [
+    "unripe",
+    "ripe"
+  ],
+  "exact_duplicates": 72,
+  "near_duplicate_merges": 6,
+  "folds": 5,
+  "best_method": "random_forest:color+texture+shape"
+}

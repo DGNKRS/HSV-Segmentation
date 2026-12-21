@@ -1,121 +1,116 @@
-import os
-import cv2
+"""Обучение итоговых моделей на всех данных и сохранение в models/.
+
+- models/species.pkl: распознавание вида плода;
+- models/ripeness_<вид>.pkl: стадия зрелости для каждого вида.
+
+Модели зрелости: SVM с RBF-ядром, обучающая выборка расширена искажёнными копиями
+снимков. Набор признаков для каждого вида выбирается по среднему macro-F1 в
+results/<вид>/robustness.csv: модель должна работать не только на идеальных снимках.
+Для модели вида признаки выбираются по results/species/summary.json.
+
+Запуск: python train.py [--species banana tomato]
+"""
+import argparse
+import csv
+import json
+import warnings
+from pathlib import Path
+
 import numpy as np
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import train_test_split
-from sklearn.metrics import accuracy_score, classification_report
-import pickle
 
-DATASET_PATH = r"C:\Users\Nurkanat\Desktop\HSV segmentation\Ripe & Unripe Fruits" # замените на ваш путь, если нужно
+from evaluate_metrics import ALL_FEATURES, COLOR_ONLY, available_species, load_species
+from evaluate_species import SPECIES_CAP, species_roots
+from ripeness.config import MODELS_DIR, RESULTS_DIR, SPECIES, SPECIES_NAMES_RU
+from ripeness.dataset import class_counts, species_items
+from ripeness.experiments import feature_table, fit_search
+from ripeness.features import feature_slices
+from ripeness.models import RipenessModel, with_probabilities
 
-def extract_pure_cv_features(image_path):
-    """
-    Извлечение признаков с помощью исключительно OpenCV:
-    1. HSV Гистограммы (цвет)
-    2. Геометрия контура (округлость, пропорции, сплошность)
-    3. Моменты Ху (инвариантные к форме дескрипторы, встроенные в cv2)
-    """
-    image = cv2.imread(image_path)
-    if image is None:
-        return None
-    
-    image = cv2.resize(image, (250, 250))
-    blurred = cv2.GaussianBlur(image, (5, 5), 0)
-    hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
-    
-    # Сегментация по насыщенности для отделения от фона
-    _, thresh = cv2.threshold(hsv[:, :, 1], 25, 255, cv2.THRESH_BINARY)
-    kernel = np.ones((5, 5), np.uint8)
-    mask = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, kernel)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-    
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not contours:
-        return None
-        
-    largest_contour = max(contours, key=cv2.contourArea)
-    area = cv2.contourArea(largest_contour)
-    perimeter = cv2.arcLength(largest_contour, True)
-    
-    if area < 100: # Отсекаем случайный мелкий мусор
-        return None
-        
-    # Признаки формы
-    circularity = (4 * np.pi * area) / (perimeter ** 2) if perimeter > 0 else 0.0
-    x, y, w, h = cv2.boundingRect(largest_contour)
-    aspect_ratio = float(w) / h if h > 0 else 0.0
-    
-    # Сплошность (Solidity) - отношение площади контура к площади его выпуклой оболочки
-    hull = cv2.convexHull(largest_contour)
-    hull_area = cv2.contourArea(hull)
-    solidity = float(area) / hull_area if hull_area > 0 else 0.0
-    
-    # Моменты Ху (встроены в OpenCV, идеально описывают форму объекта)
-    moments = cv2.moments(largest_contour)
-    hu_moments = cv2.HuMoments(moments).flatten()
-    # Логарифмическое шкалирование для стабилизации малых чисел
-    hu_moments = -np.sign(hu_moments) * np.log10(np.abs(hu_moments) + 1e-10)
-    
-    # Цветовые гистограммы внутри маски
-    fruit_only = cv2.bitwise_and(hsv, hsv, mask=mask)
-    hist_h = cv2.calcHist([fruit_only], [0], mask, [24], [0, 180]).flatten()
-    hist_s = cv2.calcHist([fruit_only], [1], mask, [16], [0, 256]).flatten()
-    hist_v = cv2.calcHist([fruit_only], [2], mask, [16], [0, 256]).flatten()
-    
-    cv2.normalize(hist_h, hist_h)
-    cv2.normalize(hist_s, hist_s)
-    cv2.normalize(hist_v, hist_v)
-    
-    mean_color = cv2.mean(hsv, mask=mask)[:3]
-    
-    # Объединяем всё в мощный вектор признаков
-    features = np.concatenate([
-        hist_h, hist_s, hist_v, 
-        mean_color, 
-        [circularity, aspect_ratio, solidity], 
-        hu_moments
-    ])
-    return features
+AUGMENTED_COPIES = 2
 
-def load_dataset():
-    X, y = [], []
-    print(f"Сканирование датасета в: {DATASET_PATH}")
-    if not os.path.exists(DATASET_PATH):
-        print("Ошибка: Путь к датасету не найден!")
-        return np.array(X), np.array(y)
-        
-    folders = [f for f in os.listdir(DATASET_PATH) if os.path.isdir(os.path.join(DATASET_PATH, f))]
-    
-    for folder in folders:
-        folder_path = os.path.join(DATASET_PATH, folder)
-        images = os.listdir(folder_path)
-        print(f"Обработка класса: {folder} ({len(images)} изобр.)")
-        
-        for img_name in images:
-            img_path = os.path.join(folder_path, img_name)
-            features = extract_pure_cv_features(img_path)
-            if features is not None:
-                X.append(features)
-                y.append(folder)
-                
-    return np.array(X), np.array(y)
+
+def best_feature_set(species):
+    """Выбирает набор признаков по проверке устойчивости. Без неё берёт все признаки."""
+    path = RESULTS_DIR / species / "robustness.csv"
+    if not path.exists():
+        return ALL_FEATURES
+    scores = {"SVM, цвет, аугм.": [], "SVM, все признаки, аугм.": []}
+    with open(path, encoding="utf-8-sig") as f:
+        for row in csv.DictReader(f):
+            if row["method"] in scores:
+                scores[row["method"]].append(float(row["f1_macro"]))
+    return COLOR_ONLY if np.mean(scores["SVM, цвет, аугм."]) > np.mean(scores["SVM, все признаки, аугм."]) else ALL_FEATURES
+
+
+def train_ripeness(species):
+    root, info, y, groups, classes = load_species(species)
+    items = info.items
+    feature_set = best_feature_set(species)
+    columns = feature_slices()[feature_set]
+    tables = [feature_table(items, species=species, classes=classes)[0]]
+    tables += [feature_table(items, f"augment{i}", species=species, classes=classes)[0]
+               for i in range(AUGMENTED_COPIES)]
+    X = np.vstack([table[:, columns] for table in tables])
+    y_all, groups_all = np.tile(y, len(tables)), np.tile(groups, len(tables))
+
+    search = fit_search("svm", X, y_all, groups_all)
+    model = RipenessModel(with_probabilities(search.best_estimator_, X, y_all), feature_set, classes, info={
+        "species": species,
+        "dataset": root.name,
+        "dataset_path": str(root),
+        "samples": len(items),
+        "groups": len(set(groups)),
+        "class_counts": class_counts(items),
+        "classifier": "svm",
+        "params": {k: str(v) for k, v in search.best_params_.items()},
+    })
+    model.save(MODELS_DIR / f"ripeness_{species}.pkl")
+    print(f"{SPECIES_NAMES_RU[species]}: признаки {feature_set}, параметры {search.best_params_}, "
+          f"F1 внутри подбора {search.best_score_:.3f}")
+
+
+def train_species_model(species_list):
+    summary_path = RESULTS_DIR / "species" / "summary.json"
+    feature_set = ALL_FEATURES
+    if summary_path.exists():
+        feature_set = json.loads(summary_path.read_text(encoding="utf-8")).get("best_feature_set", ALL_FEATURES)
+    items = species_items(species_roots(species_list), cap=SPECIES_CAP)
+    y = np.array([item.label for item in items])
+    groups = np.array([item.group for item in items])
+    columns = feature_slices()[feature_set]
+    tables = [feature_table(items)[0]] + [feature_table(items, f"augment{i}")[0] for i in range(AUGMENTED_COPIES)]
+    X = np.vstack([table[:, columns] for table in tables])
+    y_all, groups_all = np.tile(y, len(tables)), np.tile(groups, len(tables))
+    search = fit_search("svm", X, y_all, groups_all)
+    model = RipenessModel(with_probabilities(search.best_estimator_, X, y_all), feature_set, species_list, info={
+        "samples": len(items),
+        "class_counts": class_counts(items),
+        "classifier": "svm",
+        "params": {k: str(v) for k, v in search.best_params_.items()},
+    })
+    model.save(MODELS_DIR / "species.pkl")
+    print(f"Модель вида: признаки {feature_set}, параметры {search.best_params_}, F1 внутри подбора {search.best_score_:.3f}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--species", choices=SPECIES, nargs="*", default=None)
+    args = parser.parse_args()
+    species_list = args.species or available_species()
+    for species in species_list:
+        train_ripeness(species)
+    # Модели видов, которых больше нет в данных, не должны попадать в приложение.
+    for path in Path(MODELS_DIR).glob("ripeness_*.pkl"):
+        if path.stem.removeprefix("ripeness_") not in available_species():
+            path.unlink()
+    legacy = MODELS_DIR / "ripeness.pkl"
+    if legacy.exists():
+        legacy.unlink()
+    all_species = available_species()
+    if len(all_species) >= 2:
+        train_species_model(all_species)
+
 
 if __name__ == "__main__":
-    X, y = load_dataset()
-    if len(X) > 0:
-        X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
-        
-        print("\nОбучение модели RandomForest...")
-        model = RandomForestClassifier(n_estimators=300, random_state=42, n_jobs=-1)
-        model.fit(X_train, y_train)
-        
-        y_pred = model.predict(X_test)
-        print(f"\nТочность модели (Accuracy): {accuracy_score(y_test, y_pred) * 100:.2f}%")
-        print("\nОтчет классификации:")
-        print(classification_report(y_test, y_pred))
-        
-        with open("ripeness_model.pkl", "wb") as f:
-            pickle.dump(model, f)
-        print("Модель успешно обучена и сохранена в 'ripeness_model.pkl'!")
-    else:
-        print("Датасет пуст или изображения не были загружены.")
+    warnings.filterwarnings("ignore")
+    main()

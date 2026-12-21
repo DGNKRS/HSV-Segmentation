@@ -1,0 +1,5 @@
+﻿species,test_images,species_accuracy,stage_accuracy_if_species_correct,species_and_stage_accuracy
+Томат,180,0.9722,0.9086,0.8833
+Банан,105,0.8667,0.8571,0.7429
+Манго,95,0.7053,0.8507,0.6
+Все виды,380,0.8763,0.8829,0.7737

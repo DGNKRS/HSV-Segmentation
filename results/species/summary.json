@@ -1,0 +1,17 @@
+{
+  "species": [
+    "tomato",
+    "banana",
+    "mango"
+  ],
+  "unique_files": 1601,
+  "groups": 1046,
+  "class_counts": {
+    "tomato": 600,
+    "banana": 522,
+    "mango": 479
+  },
+  "folds": 5,
+  "best_feature_set": "color+texture+shape",
+  "cap_per_species": 600
+}

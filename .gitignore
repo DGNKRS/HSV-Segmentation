@@ -5,3 +5,11 @@ __pycache__/
 *.pkl
 
 .vscode/
+
+.cache/
+results/batch/
+results/frames/
+results/camera_fps.json
+*.mp4
+
+data/raw/

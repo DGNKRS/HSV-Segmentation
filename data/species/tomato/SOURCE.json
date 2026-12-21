@@ -1,0 +1,11 @@
+{
+  "name": "Laboro Tomato",
+  "license": "CC BY-NC-SA 4.0",
+  "url": "https://github.com/laboroai/LaboroTomato",
+  "stages": "green, half_ripened, fully_ripened",
+  "taken_per_stage": {
+    "unripe": 300,
+    "turning": 300,
+    "ripe": 300
+  }
+}

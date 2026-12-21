@@ -1,0 +1,22 @@
+{
+  "species": "tomato",
+  "dataset": "tomato",
+  "dataset_path": "data\\species\\tomato",
+  "total_files": 900,
+  "unique_files": 900,
+  "groups": 483,
+  "class_counts": {
+    "ripe": 300,
+    "turning": 300,
+    "unripe": 300
+  },
+  "classes": [
+    "unripe",
+    "turning",
+    "ripe"
+  ],
+  "exact_duplicates": 0,
+  "near_duplicate_merges": 0,
+  "folds": 5,
+  "best_method": "random_forest:color"
+}
