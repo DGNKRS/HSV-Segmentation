@@ -13,3 +13,6 @@ results/camera_fps.json
 *.mp4
 
 data/raw/
+
+# Временные файлы Office
+~$*
